@@ -40,6 +40,9 @@ input.txt:focus,textarea:focus{outline:3px solid #90caf9;border-color:var(--azul
 .btn.sec{background:#fff;color:var(--azul);border:2px solid var(--azul)}
 .btn.rojo{background:var(--rojo)}
 .btn.verde{background:var(--verde)}
+.btn[disabled]{opacity:.55}
+.botones-pdf{display:flex;flex-wrap:wrap;gap:0 12px}
+.pasos-pdf ol{margin:8px 0 8px 22px;padding:0}.pasos-pdf li{margin:4px 0}
 .error{color:var(--rojo);font-weight:bold;margin-top:12px;min-height:1.4em}
 .reglas{background:var(--amarillo);border:2px solid var(--amarillo-borde);border-radius:12px;padding:14px 18px;margin:16px 0}
 .reglas li{margin:6px 0}
@@ -137,6 +140,12 @@ body.contraste #accPanel button.on{border-color:#ffeb3b;background:#222}
 body.contraste #accPanel button .est{color:#ddd}
 body.contraste .error{color:#ff8a80}
 body.contraste input:focus,body.contraste textarea:focus{outline:3px solid #ffeb3b}
+body.contraste #modal .caja-m{background:#000;color:#fff;border:3px solid #ffeb3b}
+body.contraste #modal h3{color:#ffeb3b}
+body.contraste .estado-envio.ok,body.contraste .estado-envio.esperando,body.contraste .estado-envio.error{background:#000;color:#fff;border:2px solid #fff}
+body.contraste .encerrar .op.sel{background:#000}
+body.contraste .bl,body.contraste .cb{color:#000!important;border:2px solid #fff}
+body.contraste .ayuda-g{color:#fff!important}
 @media (max-width:640px){
   html,body{font-size:17px}
   .encerrar{grid-template-columns:repeat(2,1fr)}
@@ -465,7 +474,7 @@ let unirSel = null;
 function armarPic2(cont){
   // 1. Unir
   let box = el("div", {class:"preg"});
-  box.appendChild(cabecera(1, '<div class="pic-q">UNÍ CON UNA LÍNEA</div><div style="font-size:15px;color:#5f6b75">Tocá un bloque y después lo que hace.</div>', "Uní con una línea. Tocá un bloque y después lo que hace."));
+  box.appendChild(cabecera(1, '<div class="pic-q">UNÍ CON UNA LÍNEA</div><div class="ayuda-g" style="font-size:15px;color:#5f6b75">Tocá un bloque y después lo que hace.</div>', "Uní con una línea. Tocá un bloque y después lo que hace."));
   const u = el("div", {class:"unir"}); const svg = document.createElementNS("http://www.w3.org/2000/svg","svg"); svg.setAttribute("class","lineas"); u.appendChild(svg);
   PIC2_IZQ.forEach((h, i) => {
     const b = el("button", {class:"izq", type:"button", "data-l":String(i), style:"grid-row:"+(i+1)}, '<span>'+h+'</span><span class="punto"></span>');
@@ -674,34 +683,32 @@ function cerrarPrueba(motivo){
 function pantallaFinal(nueva){
   $("#barra").classList.add("oculto"); document.body.classList.remove("est-cerrada"); document.body.classList.add("est-final");
   app.innerHTML = `<div class="banner">TERMINÓ<small>${S.codigo}</small></div><div class="tarjeta"><h1>${S.motivo==="tiempo" ? "Se terminó el tiempo" : "¡Terminaste!"}</h1>
-    <p>Tu PDF con las respuestas se descargó en la computadora. Se llama <b>Prueba_${S.codigo}.pdf</b>.</p>
-    <div class="reglas"><b>Ahora subí ese PDF a la tarea de CREA.</b> Si no lo encontrás, tocá el botón para descargarlo otra vez.</div>
+    ${textoPdf()}
     <div id="estadoEnvio"></div>
-    <button class="btn" id="btnPdf">Descargar el PDF otra vez</button></div>`;
-  $("#btnPdf").onclick = descargarPDF;
+    ${botonesPdf(false)}</div>`;
+  conectarBotonesPdf(nueva);
   mostrarEstadoEnvio();
-  if(nueva) setTimeout(descargarPDF, 600);
 }
 function pantallaCerrada(nueva){
   $("#barra").classList.add("oculto"); document.body.classList.add("est-cerrada");
   app.innerHTML = `<div class="banner">PRUEBA CERRADA<small>${S.codigo} · salió ${S.salidas} veces de la página</small></div><div class="tarjeta"><h1>La prueba se cerró</h1>
-    <p>Saliste de la página de la prueba ${S.salidas} veces. Tu PDF con las respuestas se descargó en la computadora.</p>
-    <p><b>Llamá al profesor.</b> Si no te deja seguir, subí el PDF a la tarea de CREA.</p>
+    <p>Saliste de la página de la prueba ${S.salidas} veces.</p>
+    <p><b>Llamá al profesor.</b> Si no te deja seguir, guardá el PDF y subilo a la tarea de CREA.</p>
+    ${ES_IOS ? textoPdf() : ""}
     <div id="estadoEnvio"></div>
-    <button class="btn sec" id="btnPdf">Descargar el PDF</button>
+    ${botonesPdf(true)}
     <div class="docente"><label class="campo" for="inDoc">Solo para el profesor: clave para reabrir la prueba</label>
       <input id="inDoc" type="password" autocomplete="off"> <button class="btn" id="btnReabrir">Reabrir</button>
       <div class="error" id="errDoc"></div></div></div>`;
-  $("#btnPdf").onclick = descargarPDF;
+  conectarBotonesPdf(nueva);
   $("#btnReabrir").onclick = reabrir;
   mostrarEstadoEnvio();
-  if(nueva) setTimeout(descargarPDF, 600);
 }
 async function reabrir(){
   const v = $("#inDoc").value.trim();
   if(!v || await sha256(v) !== CONFIG.CLAVE_DOCENTE_SHA256){ $("#errDoc").textContent = "Esa clave no es correcta."; return; }
   S.reaperturas++; S.pausadoMs += ahora() - (S.cerradaEn || ahora());
-  S.estado = "prueba"; S.fin = null; S.motivo = ""; S.envioOk = false;
+  S.estado = "prueba"; S.fin = null; S.motivo = ""; S.envioOk = false; olvidarPDF();
   log("el profesor reabrió la prueba", "reapertura "+S.reaperturas); document.body.classList.remove("est-cerrada");
   pedirFs(); pantallaPrueba();
 }
@@ -803,15 +810,71 @@ function mostrarEstadoEnvio(){
 }
 
 /* ===================== PDF ===================== */
-async function descargarPDF(){
-  try{
-    const bytes = await generarPDF();
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([bytes], {type:"application/pdf"}));
-    a.download = "Prueba_"+S.codigo+".pdf"; document.body.appendChild(a); a.click();
-    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-    log("descargó el PDF");
-  }catch(e){ console.error(e); aviso("No se pudo armar el PDF. Avisale al profesor."); }
+/* iPhone/iPad: Safari (y Chrome de iPhone) no descargan un PDF armado en el momento si el toque
+   se "pierde" mientras se arma, ni si el enlace se borra antes de que el alumno conteste el cartel.
+   Por eso el PDF se arma ANTES (al llegar a la pantalla final) y los botones solo lo entregan. */
+const ES_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const ES_MOVIL = ES_IOS || /Android|Mobi/i.test(navigator.userAgent);
+let PDF_LISTO = null, PDF_ARMANDO = null;
+function olvidarPDF(){ if(PDF_LISTO){ try{ URL.revokeObjectURL(PDF_LISTO.url); }catch(e){} } PDF_LISTO = null; PDF_ARMANDO = null; }
+function prepararPDF(){
+  if(PDF_LISTO) return Promise.resolve(PDF_LISTO);
+  if(!PDF_ARMANDO) PDF_ARMANDO = generarPDF().then(bytes => {
+    const nombre = "Prueba_"+S.codigo+".pdf", blob = new Blob([bytes], {type:"application/pdf"});
+    let file = null; try{ file = new File([blob], nombre, {type:"application/pdf"}); }catch(e){}
+    PDF_LISTO = {nombre, blob, file, url: URL.createObjectURL(blob)};
+    return PDF_LISTO;
+  }).catch(e => { PDF_ARMANDO = null; throw e; });
+  return PDF_ARMANDO;
+}
+const puedeCompartir = () => !!(PDF_LISTO && PDF_LISTO.file && navigator.canShare && navigator.share && (() => { try{ return navigator.canShare({files:[PDF_LISTO.file]}); }catch(e){ return false; } })());
+function textoPdf(){
+  const n = "<b>Prueba_"+S.codigo+".pdf</b>";
+  if(ES_IOS) return `<div class="reglas pasos-pdf"><b>Para guardar el PDF en el iPhone:</b><ol>
+      <li>Tocá <b>Guardar el PDF</b>.</li>
+      <li>En el menú que aparece, tocá <b>Guardar en Archivos</b> y después <b>Guardar</b>.</li>
+      <li>Entrá a CREA, abrí la tarea y adjuntá el archivo ${n} desde <b>Archivos</b>.</li></ol>
+      Si no aparece el menú, tocá <b>Abrir el PDF</b>, después el botón de compartir (□↑) y <b>Guardar en Archivos</b>.<br>
+      <b>No borres los datos de esta página ni cierres la pestaña</b> hasta subir el PDF a CREA.</div>`;
+  return `<p>Tu PDF con las respuestas se llama ${n}. Se guarda en <b>Descargas</b>${ES_MOVIL ? " del celular" : ""}.</p>
+    <div class="reglas"><b>Ahora subí ese PDF a la tarea de CREA.</b> Si no lo encontrás, tocá el botón para descargarlo otra vez.</div>`;
+}
+function botonesPdf(cerrada){
+  if(ES_IOS) return `<div class="botones-pdf"><button class="btn${cerrada?" sec":""}" id="btnPdf" disabled>Armando el PDF…</button>
+    <button class="btn sec" id="btnAbrirPdf" disabled>Abrir el PDF</button></div>`;
+  return `<button class="btn${cerrada?" sec":""}" id="btnPdf" disabled>Armando el PDF…</button>`;
+}
+function conectarBotonesPdf(nueva){
+  const b = $("#btnPdf"), ab = $("#btnAbrirPdf");
+  b.onclick = ES_IOS ? guardarPdfIOS : descargarPDF;
+  if(ab) ab.onclick = abrirPDF;
+  prepararPDF().then(() => {
+    if(!document.body.contains(b)) return;
+    b.disabled = false; if(ab) ab.disabled = false;
+    b.textContent = ES_IOS ? "Guardar el PDF" : (nueva ? "Descargar el PDF otra vez" : "Descargar el PDF");
+    if(nueva && !ES_IOS) descargarPDF();   // en computadora y Android se descarga solo
+  }).catch(e => { console.error(e); b.textContent = "No se pudo armar el PDF"; aviso("No se pudo armar el PDF. Avisale al profesor."); });
+}
+function descargarPDF(){
+  if(!PDF_LISTO){ prepararPDF().then(descargarPDF).catch(()=>aviso("No se pudo armar el PDF. Avisale al profesor.")); return; }
+  const a = document.createElement("a");
+  a.href = PDF_LISTO.url; a.download = PDF_LISTO.nombre; a.rel = "noopener";
+  document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 1000);
+  log("descargó el PDF");   // el enlace no se borra: si el navegador pregunta, el alumno puede tardar en contestar
+}
+function guardarPdfIOS(){
+  if(!PDF_LISTO) return;
+  if(puedeCompartir()){
+    navigator.share({files:[PDF_LISTO.file], title: PDF_LISTO.nombre})
+      .then(() => log("guardó o compartió el PDF (iPhone)"))
+      .catch(e => { if(e && e.name === "AbortError") return; descargarPDF(); });
+  } else descargarPDF();
+}
+function abrirPDF(){
+  if(!PDF_LISTO) return;
+  const w = window.open(PDF_LISTO.url, "_blank");
+  if(!w) location.href = PDF_LISTO.url;
+  log("abrió el PDF");
 }
 async function generarPDF(){
   const {PDFDocument, StandardFonts, rgb} = PDFLib;

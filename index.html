@@ -205,7 +205,10 @@ body.contraste .ayuda-g{color:#fff!important}
    ===================================================================== */
 const CONFIG = {
   DURACION_MIN: 40,             // minutos de la prueba (quienes tienen "más tiempo" en su informe reciben 1,5 veces)
-  LIMITE_SALIDAS: 3,            // 0 = solo registrar · 1 = cerrar a la primera salida · 3 = cerrar a la tercera
+  LIMITE_SALIDAS: 3,            // salidas LARGAS: 0 = solo registrar · 3 = se cierra a la tercera
+  SALIDA_CORTA_SEG: 5,          // si vuelve antes de estos segundos, es una salida CORTA (no suma a las largas)
+  LIMITE_CORTAS: 5,             // a la quinta salida corta se cierra (0 = sin límite)
+  LIMITE_SEG_AFUERA: 20,        // si el tiempo afuera (todas las salidas sumadas) pasa estos segundos, se cierra (0 = sin límite)
   BLOQUEAR_COPIAR: true,        // bloquea copiar, pegar, cortar y clic derecho (con aviso)
   AYUDAS: false,                // textos de ayuda dentro de los cuadros de respuesta
   PERMITIR_CELULAR: true,       // false = no deja hacer la prueba desde un celular
@@ -247,7 +250,7 @@ function guardar(){ if(S) LS.set("ev_"+norm(S.codigo), S); }
 function log(tipo, detalle){ if(!S) return; S.eventos.push({h: hora(ahora()), s: seg(), tipo, detalle: detalle||""}); guardar(); }
 function nuevoEstado(p){
   return { codigo: p.c, grupo: p.g, juego: p.j, prueba: p.t, sesion: uid(), estado: "intro", motivo: "",
-    inicio: null, fin: null, pausadoMs: 0, cerradaEn: null, salidas: 0, reaperturas: 0, afueraSeg: 0, away: false, awayT: 0,
+    inicio: null, fin: null, pausadoMs: 0, cerradaEn: null, salidas: 0, cortas: 0, cortasSeg: 0, awayLarga: false, reaperturas: 0, afueraSeg: 0, away: false, awayT: 0,
     intentosCopiar: 0, resp: {}, ch: {}, unir: {}, m: { f: {}, g: {k:0,bs:0,del:0,nav:0,n:0,mean:0,M2:0,fast:0,pz:0,pzT:0,act:0} },
     eventos: [], capturas: [], pendiente: null, envioOk: false, ultimoEnvio: null };
 }
@@ -315,7 +318,7 @@ async function entrar(cod, pin){
   const previo = LS.get("ev_"+code);
   if(previo && previo.codigo === P.c){
     S = previo;
-    if(S.away){ const d = Math.round((ahora()-S.awayT)/1000); S.away = false; S.afueraSeg += d; log("volvió a entrar", "estuvo afuera "+d+" s (recargó o cerró la página)"); }
+    if(S.away){ const d = cerrarSalida(); log("volvió a entrar", "estuvo afuera "+d+" s (recargó o cerró la página)"); if(S.estado === "prueba" && pasoLimite()) cerrarPrueba("salidas"); }
     else log("volvió a entrar", "recargó o cerró la página");
     if(S.estado === "final") return pantallaFinal();
     if(S.estado === "cerrada") return pantallaCerrada();
@@ -335,13 +338,20 @@ function pantallaIntro(){
     <div class="datos"><b>Código</b><span>${P.c}</span><b>Grupo</b><span>${P.g}</span><b>Juego</b><span>${P.j}</span><b>Tiempo</b><span>${minutosTotales()} minutos</span></div>
     <div class="reglas"><b>Reglas de la prueba:</b><ul>
       <li>La contestás vos solo, sin ayuda.</li>
-      <li>No podés salir de esta página. ${lim>0 ? "Si salís "+lim+(lim===1?" vez":" veces")+", la prueba se cierra." : "Si salís, queda registrado."}</li>
+      <li>No podés salir de esta página. Cada vez que salís, queda registrado.${reglasSalida()}</li>
       ${CONFIG.BLOQUEAR_COPIAR ? "<li>No se puede copiar ni pegar.</li>" : ""}
       <li>Cuando termines, tocá <b>Terminar y enviar</b>.</li></ul></div>
     <button class="btn verde" id="btnEmpezar">Empezar la prueba</button></div>`;
   $("#btnEmpezar").onclick = () => { S.inicio = ahora(); S.estado = "prueba"; log("empezó la prueba", minutosTotales()+" minutos"); pedirFs(); pantallaPrueba(); };
 }
 
+function reglasSalida(){
+  const r = [], lim = CONFIG.LIMITE_SALIDAS, c = CONFIG.LIMITE_CORTAS, t = CONFIG.LIMITE_SEG_AFUERA, k = CONFIG.SALIDA_CORTA_SEG;
+  if(lim > 0) r.push("salís "+lim+(lim===1?" vez":" veces")+" por más de "+k+" segundos");
+  if(c > 0) r.push("salís "+c+" veces, aunque vuelvas enseguida");
+  if(t > 0) r.push("estás afuera más de "+t+" segundos en total");
+  return r.length ? " La prueba se cierra si:<ul>"+r.map(x => "<li>"+x+".</li>").join("")+"</ul>" : "";
+}
 function pantallaContinuar(){
   app.innerHTML = `<div class="tarjeta"><h1>Tu prueba sigue abierta</h1><p>El tiempo siguió corriendo. Tus respuestas están guardadas.</p>
     <button class="btn verde" id="btnCont">Seguir con la prueba</button></div>`;
@@ -591,30 +601,67 @@ document.addEventListener("input", e => {
 }, true));
 
 /* ===================== salidas de la página ===================== */
+/* Dos tipos de salida:
+   - LARGA: está afuera más de SALIDA_CORTA_SEG. Suma a LIMITE_SALIDAS (se decide mientras está afuera, a los 5 s).
+   - CORTA: vuelve antes. No suma a las largas, pero tiene su propio tope (LIMITE_CORTAS).
+   Además, si el tiempo afuera sumado de todas las salidas pasa LIMITE_SEG_AFUERA, se cierra (aunque siga afuera). */
+let relojAfuera = null;
 function salir(origen){
   if(!S || S.estado !== "prueba" || S.away) return;
-  S.away = true; S.awayT = ahora(); S.salidas++;
-  log("salió de la página", origen+" — salida "+S.salidas);
-  actualizarSalidas(); guardar();
-  const lim = limiteActual();
-  if(lim > 0 && S.salidas >= lim) cerrarPrueba("salidas");
+  S.away = true; S.awayT = ahora(); S.awayLarga = false;
+  log("salió de la página", origen);
+  $("#barra").classList.add("salio"); guardar();
+  clearInterval(relojAfuera); relojAfuera = setInterval(revisarAfuera, 500);
+}
+function revisarAfuera(){
+  if(!S || !S.away || S.estado !== "prueba"){ clearInterval(relojAfuera); return; }
+  if(!S.awayLarga && ahora() - S.awayT >= CONFIG.SALIDA_CORTA_SEG*1000){
+    S.awayLarga = true; S.salidas++;
+    log("salida larga", "más de "+CONFIG.SALIDA_CORTA_SEG+" s afuera — salida larga "+S.salidas);
+    actualizarSalidas(); guardar();
+  }
+  if(pasoLimite()){ clearInterval(relojAfuera); cerrarPrueba("salidas"); }
+}
+// termina la salida en curso y la clasifica; devuelve los segundos que estuvo afuera
+function cerrarSalida(){
+  clearInterval(relojAfuera);
+  const ms = ahora() - S.awayT, d = Math.round(ms/1000);
+  S.away = false; S.afueraSeg = (S.afueraSeg||0) + d;
+  if(!S.awayLarga && ms >= CONFIG.SALIDA_CORTA_SEG*1000){ S.awayLarga = true; S.salidas++; }
+  if(!S.awayLarga){ S.cortas = (S.cortas||0) + 1; S.cortasSeg = (S.cortasSeg||0) + ms/1000; }
+  guardar(); return d;
+}
+const veces = () => 1 + (S.reaperturas||0);
+const limiteActual = () => CONFIG.LIMITE_SALIDAS > 0 ? CONFIG.LIMITE_SALIDAS*veces() : 0;
+const limiteCortas = () => CONFIG.LIMITE_CORTAS > 0 ? CONFIG.LIMITE_CORTAS*veces() : 0;
+const limiteSegAfuera = () => CONFIG.LIMITE_SEG_AFUERA > 0 ? CONFIG.LIMITE_SEG_AFUERA*veces() : 0;
+const segAfuera = () => (S.afueraSeg||0) + (S.away ? (ahora() - S.awayT)/1000 : 0);
+function pasoLimite(){
+  const l = limiteActual(), c = limiteCortas(), t = limiteSegAfuera();
+  return (l > 0 && S.salidas >= l) || (c > 0 && (S.cortas||0) >= c) || (t > 0 && segAfuera() > t);
 }
 function volver(){
   if(!S || !S.away) return;
-  const d = Math.round((ahora() - S.awayT)/1000); S.away = false; S.afueraSeg += d;
-  log("volvió a la página", "estuvo afuera "+d+" s"); guardar();
-  if(S.estado === "prueba"){
-    const lim = limiteActual();
-    aviso("Saliste de la página de la prueba. Quedó registrado."+(lim>0 ? " Llevás "+S.salidas+" de "+lim+". Si llegás a "+lim+", la prueba se cierra." : ""));
-  }
+  if(S.estado === "prueba") revisarAfuera();
+  const larga = S.awayLarga || (ahora() - S.awayT >= CONFIG.SALIDA_CORTA_SEG*1000);
+  const d = cerrarSalida();
+  log("volvió a la página", "estuvo afuera "+d+" s — "+(larga ? "salida larga" : "salida corta "+S.cortas));
+  actualizarSalidas();
+  if(S.estado !== "prueba") return;
+  if(pasoLimite()) return cerrarPrueba("salidas");
+  const lim = limiteActual(), c = limiteCortas();
+  if(larga) aviso("Saliste de la página de la prueba. Quedó registrado."+(lim>0 ? " Llevás "+S.salidas+" de "+lim+". Si llegás a "+lim+", la prueba se cierra." : ""));
+  else aviso("Saliste un momento de la página. Quedó registrado."+(c>0 ? " Llevás "+S.cortas+" de "+c+". Si llegás a "+c+", la prueba se cierra." : ""));
 }
-const limiteActual = () => CONFIG.LIMITE_SALIDAS > 0 ? CONFIG.LIMITE_SALIDAS*(1+S.reaperturas) : 0;
 function actualizarSalidas(){
-  const s = $("#salidasTxt"), lim = limiteActual();
-  if(!S || lim === 0 && S.salidas === 0){ s.classList.add("oculto"); return; }
-  s.classList.remove("oculto"); s.textContent = "Salidas: "+S.salidas+(lim>0?" de "+lim:"");
-  s.classList.toggle("alerta", S.salidas > 0);
-  $("#barra").classList.toggle("salio", S.salidas > 0);
+  const s = $("#salidasTxt"), lim = limiteActual(), c = limiteCortas();
+  if(!S){ s.classList.add("oculto"); return; }
+  const cortas = S.cortas||0;
+  if(lim === 0 && S.salidas === 0 && cortas === 0){ s.classList.add("oculto"); return; }
+  s.classList.remove("oculto");
+  s.textContent = "Salidas: "+S.salidas+(lim>0?" de "+lim:"")+(cortas || c ? " · cortas: "+cortas+(c>0?" de "+c:"") : "");
+  s.classList.toggle("alerta", S.salidas > 0 || cortas > 0);
+  $("#barra").classList.toggle("salio", S.salidas > 0 || cortas > 0 || S.away);
 }
 window.addEventListener("blur", () => salir("cambió de ventana"));
 window.addEventListener("focus", volver);
@@ -677,7 +724,7 @@ function terminar(motivo){
 }
 function cerrarPrueba(motivo){
   captura(true); S.estado = "cerrada"; S.cerradaEn = ahora(); cierreComun(motivo);
-  log("la prueba se cerró", "llegó a "+S.salidas+" salidas");
+  log("la prueba se cerró", S.salidas+" salidas largas, "+(S.cortas||0)+" cortas, "+Math.round(segAfuera())+" s afuera en total");
   enviar("final"); pantallaCerrada(true);
 }
 function pantallaFinal(nueva){
@@ -691,8 +738,8 @@ function pantallaFinal(nueva){
 }
 function pantallaCerrada(nueva){
   $("#barra").classList.add("oculto"); document.body.classList.add("est-cerrada");
-  app.innerHTML = `<div class="banner">PRUEBA CERRADA<small>${S.codigo} · salió ${S.salidas} veces de la página</small></div><div class="tarjeta"><h1>La prueba se cerró</h1>
-    <p>Saliste de la página de la prueba ${S.salidas} veces.</p>
+  app.innerHTML = `<div class="banner">PRUEBA CERRADA<small>${S.codigo} · salió ${S.salidas + (S.cortas||0)} veces de la página</small></div><div class="tarjeta"><h1>La prueba se cerró</h1>
+    <p>Saliste de la página de la prueba ${S.salidas + (S.cortas||0)} veces.</p>
     <p><b>Llamá al profesor.</b> Si no te deja seguir, guardá el PDF y subilo a la tarea de CREA.</p>
     ${ES_IOS ? textoPdf() : ""}
     <div id="estadoEnvio"></div>
@@ -752,7 +799,7 @@ function resumen(){
     cpm_global: Math.round(g.k/dur), cpm_activo: g.act ? Math.round(g.k/(g.act/60000)) : 0,
     intervalo_medio_ms: Math.round(g.mean), desvio_ms: Math.round(desvio(g)),
     rafagas_rapidas: g.fast, pausas_largas: g.pz, pausa_media_s: g.pz ? Math.round(g.pzT/g.pz/1000) : 0,
-    saltos_texto: saltos, salidas: S.salidas, segundos_afuera: S.afueraSeg, intentos_copiar: S.intentosCopiar,
+    saltos_texto: saltos, salidas: S.salidas, salidas_cortas: S.cortas||0, segundos_cortas: Math.round(S.cortasSeg||0), segundos_afuera: S.afueraSeg, intentos_copiar: S.intentosCopiar,
     reaperturas: S.reaperturas, indice_ia: nivel, ia
   };
 }
@@ -983,7 +1030,7 @@ async function generarPDF(){
     const altas = Object.keys(R.ia).filter(id => R.ia[id].nivel !== "Bajo").map(id => id+": "+R.ia[id].nivel);
     const filas = [
       ["Entrega", est+" · usó "+dur+" de "+minutosTotales()+" minutos"],
-      ["Salidas de la página", R.salidas ? R.salidas+" (afuera "+R.segundos_afuera+" s en total)" : "Ninguna"],
+      ["Salidas de la página", R.salidas || R.salidas_cortas ? "Largas (más de "+CONFIG.SALIDA_CORTA_SEG+" s): "+R.salidas+" · cortas: "+R.salidas_cortas+" · afuera "+R.segundos_afuera+" s en total" : "Ninguna"],
       ["Intentos de copiar o pegar", R.intentos_copiar ? String(R.intentos_copiar) : "Ninguno"],
       ["Texto que apareció sin tipearlo", raros.length ? "Sí, en "+raros.join(", ") : "No"],
       ["Estilo IA (orientativo)", R.indice_ia+(altas.length ? " — "+altas.join(", ") : "")]
